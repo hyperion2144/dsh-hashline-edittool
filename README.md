@@ -480,11 +480,17 @@ workspace** being edited:
 $DSH_HOME/plugins/dsh-hashline-edittool/<projectKey>/hash-store.sqlite
 ```
 
-`<projectKey>` is a human-navigable encoding of the session's live working directory —
+`<projectKey>` is a fixed-length digest of the session's live working directory —
 the one DSH reports for the session right now, so a session that moved into a worktree
-gets its own store — so parallel workspaces never share anchors or undo history. Callers
-outside a workspace fall back to the shared-home store. A 7-day TTL prunes served rows;
-rebuilt automatically.
+gets its own store — so parallel workspaces never share anchors or undo history. The key
+is SHA-256 over the resolved workspace path, base36, always 54 characters, so the
+database path cannot run into MAX_PATH however deep the workspace or however long
+`DSH_HOME` is; the adjacent `workspace.txt` holds the workspace's absolute path
+(symlinks and junctions resolved) and is what tells one digest from another. A store left
+by the older readable-key layout is migrated on first open by renaming its whole
+directory; if the rename cannot happen a warning names both paths and the old store is
+left where it is. Callers outside a workspace fall back to the shared-home store. A 7-day
+TTL prunes served rows; rebuilt automatically.
 
 The `delete` tool purges a path's four row families (`anchor_meta`, `anchor_lines`, `served` across every session, `undo` at every depth) in one transaction and reports the logical bytes freed. When those bytes actually drop it writes `pending_vacuum`; shutdown runs a synchronous VACUUM and clears the marker only on success.
 

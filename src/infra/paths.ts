@@ -1,4 +1,6 @@
 import { homedir } from "node:os";
+import { createHash } from "node:crypto";
+import { existsSync, renameSync } from "node:fs";
 import {
 	isAbsolute,
 	resolve as resolvePath,
@@ -7,7 +9,7 @@ import {
 	parse,
 	sep,
 } from "node:path";
-import { lstat, readlink } from "node:fs/promises";
+import { lstat, readFile, readlink, realpath, writeFile } from "node:fs/promises";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { errCode } from "./utils.js";
 
@@ -16,23 +18,43 @@ import { errCode } from "./utils.js";
  * shared DeepSeek Harness home
  * (`$DSH_HOME/plugins/dsh-hashline-edittool`,
  * default `~/.dsh/plugins/dsh-hashline-edittool`),
- * keyed by a human-navigable directory derived from the workspace cwd —
- * the same `projectKey` convention used by dsh-session-persistence-jsonl.
+ * keyed by a fixed-length digest directory derived from the workspace cwd.
  * A caller without a workspace (tests, previews, startup) writes directly
  * under the plugin base directory.
  * @param cwd - the workspace root, or undefined for the shared-home fallback.
  */
 
+/** Base36 digits of the key digest. `36^49 < 2^256 <= 36^50` — the shortest
+ *  fixed width that holds all 256 bits (ADR-0046). */
+const KEY_DIGITS = 50;
+
 /**
- * Build the readable directory key for a project path, following the same
- * convention as dsh-session-persistence-jsonl: filesystem separators and
- * drive separators become `-` (consecutive runs collapsed), unsafe code units
- * use `~XXXX` hex escape. The key is bounded for filesystem component limits.
- * Separator replacement is intentionally lossy — human-navigable, not injective.
+ * The store key: a pure function of the cwd string. SHA-256 over the resolved
+ * path as UTF-8, base36, left-padded to a constant width — never case folded,
+ * never truncated (ADR-0046). Its length is fixed no matter how deep the
+ * workspace or how long `DSH_HOME` is, so the database path cannot cross
+ * MAX_PATH; which workspace a directory belongs to is answered by the
+ * adjacent `workspace.txt`.
  * @param cwd - the session's project directory.
- * @returns a single filesystem-safe project directory name.
  */
-function projectKey(cwd: string): string {
+export function projectKey(cwd: string): string {
+	if (cwd.length === 0) throw new Error("cannot encode an empty project path");
+	const digest = createHash("sha256").update(resolvePath(cwd), "utf8").digest();
+	const value = BigInt(`0x${digest.toString("hex")}`);
+	return `--${value.toString(36).padStart(KEY_DIGITS, "0")}--`;
+}
+
+/**
+ * The pre-hash key encoder, frozen at its last shipped form: separators become
+ * `-` (runs collapsed), `[A-Za-z0-9._-]` stay literal, every other code unit
+ * becomes `~XXXX`, truncated to 251 characters.
+ *
+ * Read ONLY by {@link migrateLegacyStoreDir} and its golden test. It is not a
+ * fallback: the live layout is the digest, and a key produced here is only
+ * ever a directory to move out of (ADR-0046 D2).
+ * @param cwd - the workspace root as the old layout received it.
+ */
+export function legacyProjectKey(cwd: string): string {
 	if (cwd.length === 0) throw new Error("cannot encode an empty project path");
 	let readable = "";
 	let separatorRun = false;
@@ -53,9 +75,59 @@ function projectKey(cwd: string): string {
 	return `--${(readable.replace(/^-+/, "") || "root").slice(0, 251)}--`;
 }
 
+function pluginBaseDir(): string {
+	return join(resolveDshHome(), "plugins", "dsh-hashline-edittool");
+}
+
 export function configDir(cwd?: string): string {
-	const base = join(resolveDshHome(), "plugins", "dsh-hashline-edittool");
-	return cwd !== undefined ? join(base, projectKey(resolvePath(cwd))) : base;
+	const base = pluginBaseDir();
+	return cwd !== undefined ? join(base, projectKey(cwd)) : base;
+}
+
+/**
+ * Move a workspace's whole store directory from the legacy readable key to the
+ * digest key, so undo, served rows, anchors and meta carry over invisibly.
+ *
+ * MUST run before the store directory is `mkdir`ed: renaming onto an existing
+ * directory fails. A destination that already holds a database wins — the two
+ * stores are deliberately never merged. Any failure (`EBUSY`, `EPERM`) only
+ * warns, naming both paths; nothing is deleted.
+ * @param cwd - the workspace root whose store is about to be opened.
+ */
+export function migrateLegacyStoreDir(cwd: string): void {
+	const resolved = resolvePath(cwd);
+	const digestDir = join(pluginBaseDir(), projectKey(resolved));
+	if (existsSync(join(digestDir, "hash-store.sqlite"))) return;
+	const legacyDir = join(pluginBaseDir(), legacyProjectKey(resolved));
+	if (legacyDir === digestDir || !existsSync(legacyDir)) return;
+	try {
+		renameSync(legacyDir, digestDir);
+	} catch (error) {
+		console.warn(
+			`dsh-hashline-edittool: could not migrate the workspace store ` +
+				`${legacyDir} -> ${digestDir}; the old store stays where it is ` +
+				`and this workspace starts a fresh one: ${String(error)}`,
+		);
+	}
+}
+
+/**
+ * Leave the workspace's absolute path beside its (hash-named) store directory,
+ * which is the only way to tell which project a digest belongs to (ADR-0046
+ * D3). Symlinks and junctions are resolved; an unresolvable path is written in
+ * its lexical form. Rewritten only when the recorded path differs.
+ * @param dir - the store directory.
+ * @param cwd - the workspace root it belongs to.
+ */
+export async function writeWorkspacePointer(
+	dir: string,
+	cwd: string,
+): Promise<void> {
+	const absolute = await realpath(cwd).catch(() => resolvePath(cwd));
+	const pointer = join(dir, "workspace.txt");
+	const existing = await readFile(pointer, "utf8").catch(() => undefined);
+	if (existing === absolute) return;
+	await writeFile(pointer, absolute, "utf8");
 }
 
 /**

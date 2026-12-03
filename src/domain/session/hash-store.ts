@@ -24,7 +24,11 @@ import { existsSync } from "node:fs";
 import { readFile, rename, mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { hashStorePath } from "../../infra/paths.js";
+import {
+	hashStorePath,
+	migrateLegacyStoreDir,
+	writeWorkspacePointer,
+} from "../../infra/paths.js";
 import { workspaceCwd } from "../../infra/workspace.js";
 import { errCode } from "../../infra/utils.js";
 /**
@@ -1689,10 +1693,28 @@ function tryCheckpointTruncate(db: DatabaseSync): void {
 	}
 }
 
-async function openStore(storePath: string): Promise<HashStore> {
+async function openStore(
+	storePath: string,
+	workspace?: string,
+): Promise<HashStore> {
 	// Multi-store: never close another workspace's store when opening this one.
 
+	if (workspace !== undefined) {
+		// Before mkdir on purpose: the migration renames the whole directory into
+		// this one, and a rename onto an existing directory fails (ADR-0046 D2).
+		migrateLegacyStoreDir(workspace);
+	}
 	await mkdir(dirname(storePath), { recursive: true });
+	if (workspace !== undefined) {
+		await writeWorkspacePointer(dirname(storePath), workspace).catch(
+			(error: unknown) => {
+				console.warn(
+					`dsh-hashline-edittool: could not write workspace.txt in ` +
+						`${dirname(storePath)}: ${String(error)}`,
+				);
+			},
+		);
+	}
 
 	let existed = existsSync(storePath);
 	let opened: { db: DatabaseSync; stmts: Prepared };
@@ -1840,9 +1862,14 @@ async function openStore(storePath: string): Promise<HashStore> {
 	return store;
 }
 
+/** The workspace this call belongs to: explicit cwd or the active one. */
+function workspaceFor(cwd?: string): string | undefined {
+	return cwd ?? workspaceCwd();
+}
+
 /** Resolve the store path for this call: explicit cwd, the active workspace, or the shared-home fallback. */
-function storePathFor(cwd?: string): string {
-	return hashStorePath(cwd ?? workspaceCwd());
+function storePathFor(workspace: string | undefined): string {
+	return hashStorePath(workspace);
 }
 
 /**
@@ -1852,14 +1879,15 @@ function storePathFor(cwd?: string): string {
  * @param cwd - optional explicit workspace root; defaults to the active workspace.
  */
 export function loadHashStore(cwd?: string): Promise<HashStore> {
-	const storePath = storePathFor(cwd);
+	const workspace = workspaceFor(cwd);
+	const storePath = storePathFor(workspace);
 	const cached = stores.get(storePath);
 	if (cached && cached.db.isOpen) {
 		return Promise.resolve(cached.store);
 	}
 	const existing = openings.get(storePath);
 	if (existing) return existing;
-	const promise = openStore(storePath).finally(() => {
+	const promise = openStore(storePath, workspace).finally(() => {
 		openings.delete(storePath);
 	});
 	openings.set(storePath, promise);
@@ -1870,7 +1898,7 @@ export function loadHashStore(cwd?: string): Promise<HashStore> {
 function currentStore():
 	| { db: DatabaseSync; stmts: Prepared; store: HashStore; budget: SweepBudget; path: string }
 	| undefined {
-	const entry = stores.get(storePathFor());
+	const entry = stores.get(storePathFor(workspaceFor()));
 	return entry?.db.isOpen ? entry : undefined;
 }
 

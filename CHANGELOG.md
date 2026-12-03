@@ -4,6 +4,10 @@ All notable changes to the `dsh-hashline-edittool` plugin will be documented in 
 
 ## [Unreleased]
 
+### Fixed
+
+- 存储目录键改为定长摘要：`projectKey` 不再逐字符编码路径，改为对已解析工作区路径做 SHA-256 并按 base36 左补零到 54 字符，深层或中文工作区在 Windows 上不再因越过 MAX_PATH 打不开存储；旧可读键目录在首次打开时整目录改名迁移（失败只告警、不删除），目录旁的 `workspace.txt` 记录工作区绝对路径（#456，ADR-0046）。
+
 ## [0.11.6] - 2026-11-24
 
 ### Added

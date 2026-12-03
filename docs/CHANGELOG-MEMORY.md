@@ -1570,3 +1570,43 @@ one place and ran `npm.cmd` in another, and nothing checked they agreed.
 - `test/core/issue-453-lsp-npm-bare-name.test.ts`（新建）
 - `CONTEXT.md`（`Program name` 词条）、`AGENTS.md`（l0_domains）、`CHANGELOG.md`
 - `docs/CHANGELOG-MEMORY.md`（本条）
+
+---
+
+## 2026-12-03 — ADR-0046: a fixed-length hash digest for the workspace store key
+
+**Type:** decision + bug fix
+**Confidence:** High
+**Evidence:** `docs/adr/0046-store-key-hash-and-migration.md`, `src/infra/paths.ts` (`projectKey` / `legacyProjectKey` / `migrateLegacyStoreDir` / `writeWorkspacePointer`), `src/domain/session/hash-store.ts` (`loadHashStore` → `openStore`), `test/core/paths.test.ts`, `test/core/store-key-migration.test.ts`, `npm run typecheck` (exit 0), `npx vitest run --config vitest.local.config.ts` (2053 passed / 47 failed, all pre-existing environment failures — symlink EPERM, no LSP server, missing ast grammars; the same files fail on the pre-change tree)
+
+### Why
+
+The store directory key encoded the cwd one character at a time, so its length
+followed the workspace path. Measured on a 70-character Chinese workspace with a
+49-character base: key 209, key directory 259, database 277, WAL 281 — past
+MAX_PATH, where `new DatabaseSync()` throws `unable to open database file` and
+every tool in that workspace fails. The key is not part of any protocol; it only
+names a directory, so its length had no reason to depend on the user's path.
+
+### What was decided
+
+- `projectKey` is SHA-256 of the resolved cwd path, UTF-8, base36, left-padded
+  to 50 digits (`36^49 < 2^256 <= 36^50`) inside `--…--`: a constant 54
+  characters. No truncation, no hex, no case fold.
+- A legacy readable-key directory is migrated by renaming the whole directory,
+  before `mkdir`, and only when the digest directory holds no database. A
+  failure (`EBUSY` / `EPERM`) warns with both paths and moves nothing; the two
+  stores are never merged. The old encoder is frozen as a migration reader with
+  golden tests.
+- `workspace.txt` beside the store holds the workspace's absolute path
+  (symlinks/junctions resolved, lexical fallback), no newline, rewritten only
+  when it differs. Reading semantics are deliberately unspecified.
+
+### Path / Affected typed relationships
+
+- `src/infra/paths.ts`（`projectKey` 改为摘要、新增 `legacyProjectKey` / `migrateLegacyStoreDir` / `writeWorkspacePointer`）
+- `src/domain/session/hash-store.ts`（`loadHashStore` 把工作区传入 `openStore`；`mkdir` 前迁移，`mkdir` 后写指针）
+- `test/core/paths.test.ts`（可读键断言换成摘要与 golden）、`test/core/store-key-migration.test.ts`（新建）
+- `docs/adr/0046-store-key-hash-and-migration.md`（status → Accepted）
+- `README.md` / `README.zh.md`（Store 段）、`AGENTS.md`（l0_domains）、`CHANGELOG.md`
+- `docs/CHANGELOG-MEMORY.md`（本条）

@@ -396,8 +396,11 @@ web 卡片不受影响 —— 它们从 `presentationMeta` 渲染，永远结构
 $DSH_HOME/plugins/dsh-hashline-edittool/<projectKey>/hash-store.sqlite
 ```
 
-`<projectKey>` 是会话**当前工作目录**的人类可读编码（DSH 此刻为该会话报告的目录；会话切进 worktree 后即另起一份存储），
-并行工作区之间永不共享锚点与 undo 历史。
+`<projectKey>` 是会话**当前工作目录**的定长摘要（DSH 此刻为该会话报告的目录；会话切进 worktree 后即另起一份存储），
+并行工作区之间永不共享锚点与 undo 历史。键是对已解析工作区路径做 SHA-256、base36 编码，长度恒为 54 字符，
+因此无论工作区多深、`DSH_HOME` 多长，数据库路径都不会撞上 MAX_PATH；同目录下的 `workspace.txt`
+记录工作区的绝对路径（已解析符号链接与 junction），用来分辨摘要属于哪个项目。旧的可读键布局留下的存储
+在首次打开时整目录改名迁移；改名不成功只告警并点名两个路径，旧存储原地保留。
 工作区之外的调用方回落到共享主目录存储。served 行按 7 天 TTL 清理；损坏的存储自动
 隔离重建。
 
