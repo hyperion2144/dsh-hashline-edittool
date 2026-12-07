@@ -387,6 +387,7 @@ web 卡片不受影响 —— 它们从 `presentationMeta` 渲染，永远结构
 | `[E_ANCHOR_AMBIGUOUS]` | 锚点同时活在多行上（被释放的锚点在模型仍持旧绑定时被重新分配）——拒绝；请重新 read。该文件未写入任何内容。 |
 | `[E_ANCHOR_REALIGN]` | `grep` 按文件身份要锚点（#414），而库里的行是为另一份内容写的：需要读文件后重试（工具自己会做；这个码是内核的答复）。 |
 | `[E_SEARCH_UNAVAILABLE]` / `[E_SEARCH_FAILED]` / `[E_SEARCH_OVERFLOW]` | `grep` 的引擎（#414）：ripgrep 未安装 / 搜索失败 / 原始输出越过 20 MB 帽。没有第二引擎；错误会提示收窄 pattern、path 或 include。 |
+| `[E_STORE_OPEN]` | 工作区的 SQLite 存储打不开：消息给出绝对路径、它的长度与 Windows 的 259 字符预算（`-wal` 再加 4）。缩短工作区路径，或把 `DSH_HOME` 指到更短的目录。 |
 
 ## 存储
 
@@ -396,10 +397,14 @@ web 卡片不受影响 —— 它们从 `presentationMeta` 渲染，永远结构
 $DSH_HOME/plugins/dsh-hashline-edittool/<projectKey>/hash-store.sqlite
 ```
 
-`<projectKey>` 是会话**当前工作目录**的人类可读编码（DSH 此刻为该会话报告的目录；会话切进 worktree 后即另起一份存储），
-并行工作区之间永不共享锚点与 undo 历史。
-工作区之外的调用方回落到共享主目录存储。served 行按 7 天 TTL 清理；损坏的存储自动
-隔离重建。
+`<projectKey>` 是会话**当前工作目录**的定长摘要（DSH 此刻为该会话报告的目录；会话切进 worktree 后即另起一份存储），
+并行工作区之间永不共享锚点与 undo 历史。键是对已解析路径做 SHA-256、base36 编码、补到 `--<50 位>--`：
+无论工作区多深都是 54 字符，数据库路径不再随工作区的名字增长。预算里剩下的是 `DSH_HOME`
+加固定 107 字符（`\plugins\dsh-hashline-edittool`、键、`\hash-store.sqlite` 与它的 `-wal`），
+在 Windows 默认的 259 以内还给 `DSH_HOME` 留 152 字符。键对应哪个项目看同目录的 `workspace.txt`，
+它记录的就是键所哈希的那条已解析路径。旧的可读键布局留下的存储，在首次打开时整目录改名迁移；
+改名不成只告警并点名两个路径，旧存储原地保留，永不合并。工作区之外的调用方——以及空的工作目录——
+回落到共享主目录存储。served 行按 7 天 TTL 清理；损坏的存储自动隔离重建。
 
 `delete` 工具把一条路径的四族行（`anchor_meta`、`anchor_lines`、所有会话的 `served`、所有深度的 `undo`）
 在一个事务里清掉并报告释放的逻辑字节。逻辑字节真的下降时写入 `pending_vacuum` 标记；

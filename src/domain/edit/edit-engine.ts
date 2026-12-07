@@ -701,7 +701,7 @@ async function mintEchoWindow(input: ApplyOneInput): Promise<ServedVerdict | und
 	const window: number[] = [];
 	for (let ln = Math.max(1, lo - pad); ln <= Math.min(lines, hi + pad); ln++) window.push(ln);
 	if (window.length === 0) return undefined;
-	const cwd = input.cwd ?? workspaceCwd() ?? "";
+	const cwd = input.cwd ?? workspaceCwd();
 	// §2.2: the VERDICT comes from the primitive, not from a set-membership test
 	// re-derived in the pipeline. `probeLines` answers "may this session write
 	// the lines it named?" with the three conditions per line, and it is

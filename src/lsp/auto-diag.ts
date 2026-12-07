@@ -544,7 +544,7 @@ async function collectReport(
 	// inside a `withWorkspace` scope; entering it again here is idempotent and
 	// means this call site cannot be the one that forgets to.
 	const diagAllocated = await mintDiagnosticAnchors({
-		cwd: workspaceCwd() ?? "",
+		cwd: workspaceCwd(),
 		absolutePath: input.absolutePath,
 		content: text,
 		lines: diagLineNos,
