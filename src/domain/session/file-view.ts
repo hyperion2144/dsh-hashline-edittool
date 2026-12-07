@@ -624,7 +624,7 @@ export async function fmtReadPreview(
         // same transaction, so the single visible row of an empty file cannot be
         // shown-but-unserved.
         const [allocated] = await anchorForInWorkspace({
-          cwd: options.cwd ?? workspaceCwd() ?? "",
+          cwd: options.cwd ?? workspaceCwd(),
           absolutePath: path,
           content: text,
           lines: [1],
@@ -690,7 +690,7 @@ export async function fmtReadPreview(
 		// the window (the char budget and the per-row byte cap decide it) — but it
 		// must not keep an allocation path of its own.
 		const allocated = await anchorForInWorkspace({
-			cwd: options.cwd ?? workspaceCwd() ?? "",
+      cwd: options.cwd ?? workspaceCwd(),
 			absolutePath: path,
 			content: text,
 			lines: windowLines,

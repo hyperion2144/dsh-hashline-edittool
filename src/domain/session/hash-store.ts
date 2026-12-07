@@ -24,7 +24,11 @@ import { existsSync } from "node:fs";
 import { readFile, rename, mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { hashStorePath } from "../../infra/paths.js";
+import {
+	hashStorePath,
+	migrateLegacyStoreDir,
+	writeWorkspacePointer,
+} from "../../infra/paths.js";
 import { workspaceCwd } from "../../infra/workspace.js";
 import { errCode } from "../../infra/utils.js";
 /**
@@ -424,10 +428,66 @@ interface SweepBudget {
 	writeCounter: number;
 }
 
+/** Windows' default `MAX_PATH` budget, terminator excluded. */
+const WINDOWS_PATH_BUDGET = 259;
+/** Length of the `-wal` sidecar SQLite derives from the database path. */
+const WAL_SUFFIX_LENGTH = 4;
+
+/**
+ * The "shorten the path" advice belongs to SQLite's generic open failure — the
+ * one an over-long path produces. A lock is retried and a NOTADB store is
+ * quarantined by the caller, so telling the user to move their workspace would
+ * be wrong for both.
+ * @param cause - what `node:sqlite` threw.
+ * @param detail - its message.
+ * @returns the advice sentence, or the empty string when it does not apply.
+ */
+function storeOpenAdvice(cause: unknown, detail: string): string {
+	if (isCorruptionError(cause) || isBusyError(cause)) return "";
+	if (!/unable to open database file/i.test(detail)) return "";
+	return " Shorten the workspace path or point DSH_HOME at a shorter directory.";
+}
+
+/**
+ * Wrap a failed `new DatabaseSync(...)` as `[E_STORE_OPEN]`, naming the store,
+ * its length, the Windows budget and what to do about it (#456).
+ *
+ * The raw `node:sqlite` failure is `unable to open database file` with no
+ * path, no length and no cause — unactionable on the one platform where the
+ * cause is usually the path. The original message stays in the text and the
+ * original `code` / `errcode` are copied onto the wrapper, because two
+ * callers read them: `isBusyError` retries a locked database and
+ * `isCorruptionError` quarantines a NOTADB one. Dropping them would turn a
+ * transient lock into a permanent failure and a corrupt store into a hard
+ * error.
+ * @param storePath - the database path that could not be opened.
+ * @param cause - what `node:sqlite` threw.
+ */
+function storeOpenError(storePath: string, cause: unknown): Error {
+	const detail = cause instanceof Error ? cause.message : String(cause);
+	const error = new Error(
+		`[E_STORE_OPEN] cannot open the hash store at ${storePath} ` +
+		`(${storePath.length} characters; the -wal sidecar adds ` +
+		`${WAL_SUFFIX_LENGTH}, and Windows allows ${WINDOWS_PATH_BUDGET} by ` +
+		`default): ${detail}.${storeOpenAdvice(cause, detail)}`,
+	) as Error & { code?: unknown; errcode?: unknown };
+	if (cause !== null && typeof cause === "object") {
+		const source = cause as { code?: unknown; errcode?: unknown };
+		if (source.code !== undefined) error.code = source.code;
+		if (source.errcode !== undefined) error.errcode = source.errcode;
+	}
+	return error;
+}
+
 function openDb(storePath: string): { db: DatabaseSync; stmts: Prepared } {
-	const db = new DatabaseSync(storePath, {
-		timeout: HASH_STORE_BUSY_TIMEOUT,
-	});
+	let db: DatabaseSync;
+	try {
+		db = new DatabaseSync(storePath, {
+			timeout: HASH_STORE_BUSY_TIMEOUT,
+		});
+	} catch (error) {
+		throw storeOpenError(storePath, error);
+	}
 	try {
 		return buildStore(db);
 	} catch (error) {
@@ -1689,10 +1749,29 @@ function tryCheckpointTruncate(db: DatabaseSync): void {
 	}
 }
 
-async function openStore(storePath: string): Promise<HashStore> {
+async function openStore(
+	storePath: string,
+	workspace?: string,
+): Promise<HashStore> {
 	// Multi-store: never close another workspace's store when opening this one.
 
+	if (workspace !== undefined) {
+		// Before mkdir on purpose: the migration renames the whole legacy
+		// directory into this one, and a rename onto an existing directory
+		// fails on Windows (ADR-0046 D2).
+		migrateLegacyStoreDir(workspace);
+	}
 	await mkdir(dirname(storePath), { recursive: true });
+	if (workspace !== undefined) {
+		await writeWorkspacePointer(dirname(storePath), workspace).catch(
+			(error: unknown) => {
+				console.warn(
+					`dsh-hashline-edittool: could not write workspace.txt in ` +
+					`${dirname(storePath)}: ${String(error)}`,
+				);
+			},
+		);
+	}
 
 	let existed = existsSync(storePath);
 	let opened: { db: DatabaseSync; stmts: Prepared };
@@ -1840,9 +1919,19 @@ async function openStore(storePath: string): Promise<HashStore> {
 	return store;
 }
 
-/** Resolve the store path for this call: explicit cwd, the active workspace, or the shared-home fallback. */
-function storePathFor(cwd?: string): string {
-	return hashStorePath(cwd ?? workspaceCwd());
+/**
+ * The workspace this call belongs to: an explicit cwd, or the one active for
+ * this async execution. The empty string is "no workspace", never "the
+ * current directory" (ADR-0046 D4), so it normalizes to `undefined` and the
+ * caller falls back to the shared-home store instead of keying by
+ * `process.cwd()`.
+ * @param cwd - optional explicit workspace root.
+ */
+function workspaceFor(cwd?: string): string | undefined {
+	const workspace = cwd ?? workspaceCwd();
+	return workspace !== undefined && workspace.length > 0
+		? workspace
+		: undefined;
 }
 
 /**
@@ -1852,14 +1941,15 @@ function storePathFor(cwd?: string): string {
  * @param cwd - optional explicit workspace root; defaults to the active workspace.
  */
 export function loadHashStore(cwd?: string): Promise<HashStore> {
-	const storePath = storePathFor(cwd);
+	const workspace = workspaceFor(cwd);
+	const storePath = hashStorePath(workspace);
 	const cached = stores.get(storePath);
 	if (cached && cached.db.isOpen) {
 		return Promise.resolve(cached.store);
 	}
 	const existing = openings.get(storePath);
 	if (existing) return existing;
-	const promise = openStore(storePath).finally(() => {
+	const promise = openStore(storePath, workspace).finally(() => {
 		openings.delete(storePath);
 	});
 	openings.set(storePath, promise);
@@ -1870,7 +1960,7 @@ export function loadHashStore(cwd?: string): Promise<HashStore> {
 function currentStore():
 	| { db: DatabaseSync; stmts: Prepared; store: HashStore; budget: SweepBudget; path: string }
 	| undefined {
-	const entry = stores.get(storePathFor());
+	const entry = stores.get(hashStorePath(workspaceFor()));
 	return entry?.db.isOpen ? entry : undefined;
 }
 

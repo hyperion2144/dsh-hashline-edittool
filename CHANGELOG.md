@@ -4,6 +4,10 @@ All notable changes to the `dsh-hashline-edittool` plugin will be documented in 
 
 ## [Unreleased]
 
+### Fixed
+
+- 存储目录键改为定长摘要，修复 Windows 深路径工作区打不开 hash store；开库失败改为 `[E_STORE_OPEN]` 并给出路径与预算（#456，ADR-0046）。
+
 ## [0.11.6] - 2026-11-24
 
 ### Added

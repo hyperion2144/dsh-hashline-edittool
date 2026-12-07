@@ -25,12 +25,18 @@ const current = new AsyncLocalStorage<string>();
  * that `workspaceCwd()` cannot answer with a stale or absent cwd partway
  * through a call.
  *
- * @param cwd - the workspace root for this execution.
+ * @param cwd - the workspace root for this execution; `undefined` (or the
+ *   empty string) runs the body OUTSIDE any workspace scope, which is how
+ *   "no workspace" is spelled (ADR-0046 D4).
  * @param fn - the body to run inside the scope.
  * @returns whatever `fn` resolves to.
  */
-export function withWorkspace<T>(cwd: string, fn: () => Promise<T>): Promise<T> {
-	return current.run(cwd, fn);
+export function withWorkspace<T>(
+  cwd: string | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (cwd === undefined || cwd.length === 0) return fn();
+  return current.run(cwd, fn);
 }
 
 /** The active workspace root, or `undefined` outside every `withWorkspace` scope. */

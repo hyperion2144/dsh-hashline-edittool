@@ -420,6 +420,7 @@ explicit config option, not a document the plugin creates and reads back.
 | `[E_ANCHOR_STATE_DUP]` | The file's anchor state has duplicate anchors (corruption). The state is rebuilt; the edit is refused — re-read to get fresh anchors. Nothing was written. |
 | `[E_ANCHOR_REALIGN]` | `grep` asked for anchors by file identity (#414), and the store's rows were written for different content: the file must be read and the allocation retried (the tool does that itself; the code is what the kernel answers). |
 | `[E_SEARCH_UNAVAILABLE]` / `[E_SEARCH_FAILED]` / `[E_SEARCH_OVERFLOW]` | `grep`'s engine (#414): ripgrep is not installed / the search failed / the search's raw output crossed the 20 MB ceiling. There is no second engine; the error says to narrow pattern, path or include. |
+| `[E_STORE_OPEN]` | The workspace's SQLite store could not be opened: the message names the absolute path, its length and the Windows 259-character budget (`-wal` adds 4). Shorten the workspace or point `DSH_HOME` at a shorter directory. |
 | `[E_AST_DISABLED]` / `[E_AST_PATTERN]` / `[E_AST_TOO_LARGE]` | AST capability off for the language / pattern did not parse as one node / file exceeds the AST size cap. |
 | `[E_AST_WORKER_ABORTED]` / `[E_AST_WORKER_FAILED]` | The tree-sitter worker was aborted / failed. |
 | `[E_BAD_OP]` | Range end precedes range start (autocorrected when reversed). |
@@ -480,10 +481,19 @@ workspace** being edited:
 $DSH_HOME/plugins/dsh-hashline-edittool/<projectKey>/hash-store.sqlite
 ```
 
-`<projectKey>` is a human-navigable encoding of the session's live working directory —
-the one DSH reports for the session right now, so a session that moved into a worktree
-gets its own store — so parallel workspaces never share anchors or undo history. Callers
-outside a workspace fall back to the shared-home store. A 7-day TTL prunes served rows;
+`<projectKey>` is a fixed-length digest of the session's live working directory — the
+one DSH reports for the session right now, so a session that moved into a worktree gets
+its own store — so parallel workspaces never share anchors or undo history. The key is
+SHA-256 over the resolved path, base36, padded to `--<50 digits>--`: always 54
+characters, so the database path no longer grows with the workspace's name. What is
+left in the budget is `DSH_HOME` plus a fixed 107 characters (`\plugins\dsh-hashline-edittool`,
+the key, `\hash-store.sqlite` and its `-wal` sidecar) — 152 characters of `DSH_HOME`
+inside Windows' default 259. Which project a key belongs to is answered by the adjacent
+`workspace.txt`, which records the same resolved path the key hashes. A store left by
+the older readable-key layout is moved onto the digest on first open by renaming its
+whole directory; if the rename cannot happen, a warning names both paths and the old
+store is left where it is, never merged. Callers outside a workspace — and an empty
+working directory — fall back to the shared-home store. A 7-day TTL prunes served rows;
 rebuilt automatically.
 
 The `delete` tool purges a path's four row families (`anchor_meta`, `anchor_lines`, `served` across every session, `undo` at every depth) in one transaction and reports the logical bytes freed. When those bytes actually drop it writes `pending_vacuum`; shutdown runs a synchronous VACUUM and clears the marker only on success.

@@ -1570,3 +1570,55 @@ one place and ran `npm.cmd` in another, and nothing checked they agreed.
 - `test/core/issue-453-lsp-npm-bare-name.test.ts`（新建）
 - `CONTEXT.md`（`Program name` 词条）、`AGENTS.md`（l0_domains）、`CHANGELOG.md`
 - `docs/CHANGELOG-MEMORY.md`（本条）
+
+---
+
+## 2026-12-07 — ADR-0046: a fixed-length digest for the workspace store key
+
+**Type:** decision + bug fix
+**Confidence:** High
+**Evidence:** `docs/adr/0046-store-key-hash-and-migration.md`, `src/infra/paths.ts`
+(`projectKey` / `legacyProjectKey` / `migrateLegacyStoreDir` / `writeWorkspacePointer`),
+`src/domain/session/hash-store.ts` (`storeOpenError` / `openStore` / `workspaceFor`),
+`src/infra/workspace.ts` (`withWorkspace` accepts `undefined`),
+`test/core/paths.test.ts`, `test/core/store-key-migration.test.ts`,
+`test/core/issue-456-store-open.test.ts`, `npm run typecheck` (exit 0), `npx vitest run`
+(2122 passed, 2 skipped).
+
+### Why
+
+The store directory key encoded the cwd one character at a time, so its length
+followed the workspace path. Measured in #456 (Windows 11, `LongPathsEnabled=0`,
+49-character plugin base, 70-character CJK workspace): key 209, key directory 259,
+database 277, `-wal` 281 — past MAX_PATH, where `new DatabaseSync()` throws
+`unable to open database file` and every tool in that workspace fails. The key is
+not part of any protocol; it only names a directory.
+
+### What was decided
+
+- `projectKey` is SHA-256 of the resolved cwd path, UTF-8, base36, left-padded to
+  50 digits inside `--…--`: a constant 54 characters. No truncation, no hex, no
+  case fold.
+- A legacy readable-key directory is migrated by renaming the whole directory
+  before the store directory is created, and only when the digest directory holds
+  no database. A failure warns with both paths and moves nothing.
+- `workspace.txt` records the SAME string the key hashes (never a `realpath`),
+  which is what keeps a directory's label from naming another directory's key.
+- The empty string is "no workspace", not the current directory. An earlier draft
+  of #457 made `""` a key-encoding error and turned a sentinel seven call sites
+  relied on into a full-suite regression; `withWorkspace` now runs the body
+  unscoped for `undefined | ""`, and `configDir("")` is the shared-home fallback.
+- A failed `new DatabaseSync(...)` is wrapped as `[E_STORE_OPEN]` carrying the
+  path, its length, the Windows budget and the fix. The original message and
+  `code`/`errcode` are preserved so `isBusyError` still retries and
+  `isCorruptionError` still quarantines.
+
+### Path / Affected typed relationships
+
+- `src/infra/paths.ts`（`projectKey` 改摘要、新增 `legacyProjectKey` / `pluginBaseDir` / `migrateLegacyStoreDir` / `writeWorkspacePointer`）
+- `src/domain/session/hash-store.ts`（`storeOpenError` / `storeOpenAdvice`、`openStore` 先迁移后 `mkdir`、`workspaceFor` 取代 `storePathFor`）
+- `src/infra/workspace.ts`、`src/domain/session/session-view.ts`、`src/lsp/diagnostics/projection.ts`（cwd 接受 `undefined`）
+- `src/domain/session/file-view.ts`、`src/lsp/auto-diag.ts`、`src/domain/edit/edit-engine.ts`（去掉 `?? ""`）
+- `test/core/paths.test.ts`（改摘要断言）、`test/core/store-key-migration.test.ts`（新）、`test/core/issue-456-store-open.test.ts`（新）
+- `docs/adr/0046-store-key-hash-and-migration.md`（新建）、`README.md` / `README.zh.md`（Store 段 + 码表）、`AGENTS.md`（l0_domains）、`CHANGELOG.md`
+- `docs/CHANGELOG-MEMORY.md`（本条）

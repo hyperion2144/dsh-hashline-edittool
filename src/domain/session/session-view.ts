@@ -252,7 +252,7 @@ export async function observeServedRows(opts: {
  * @returns the anchors, aligned with `opts.lines` (`""` outside the file).
  */
 export async function anchorForInWorkspace(opts: {
-  cwd: string;
+  cwd: string | undefined;
   absolutePath: string;
   content: string;
   lines: readonly number[];

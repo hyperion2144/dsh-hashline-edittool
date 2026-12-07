@@ -165,7 +165,7 @@ export function diagnosticRowsFromBuckets(
  * cannot be the one that forgets to (#223).
  */
 export async function mintDiagnosticAnchors(opts: {
-	cwd: string;
+	cwd: string | undefined;
 	absolutePath: string;
 	content: string;
 	lines: readonly number[];
