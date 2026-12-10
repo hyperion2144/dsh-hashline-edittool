@@ -4,6 +4,10 @@ All notable changes to the `dsh-hashline-edittool` plugin will be documented in 
 
 ## [Unreleased]
 
+### Fixed
+
+- 冷工具改为调用 `hashline_tools` 后按需注册，新会话不再预载它们的工具定义与提示词段落（#459，ADR-0047）。
+
 ## [0.11.7] - 2026-12-07
 
 ### Fixed

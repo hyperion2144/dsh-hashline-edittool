@@ -9,14 +9,16 @@
  *   plugin's own tool layer — the way every other dsh plugin registers its
  *   tools. Before, they waited for an agent to exist AND for the guidance
  *   override read, so a resumed session's first turn had none of them.
- * - The agent-layer tools (`read`, `write`, `edit`, `grep`, plus `lsp` /
- *   `apply_patch` per #418) are registered BEFORE the first await. The
- *   `agent/created` listener resolves only once the install is complete,
- *   because the host holds a resumed session's queued input until every
- *   listener has returned. `lsp` / `apply_patch` probe NO registry (#418):
- *   the probe's per-process ownership check cannot survive a restart, and
- *   its plugin-layer fallback left the tools out of a resumed session's
- *   first turn.
+ * - The agent-layer tools (`read`, `write`, `edit`, `grep`, `apply_patch`) are
+ *   registered BEFORE the first await. The `agent/created` listener resolves
+ *   only once the install is complete, because the host holds a resumed
+ *   session's queued input until every listener has returned. `apply_patch`
+ *   probes NO registry (#418): the probe's per-process ownership check cannot
+ *   survive a restart, and its plugin-layer fallback left the tool out of a
+ *   resumed session's first turn.
+ *
+ * The four cold tools (#459 / ADR-0047) are on NEITHER surface at this point:
+ * `hashline_tools` registers them on demand, in the calling agent's scope.
  *
  * @module dsh-hashline-edittool/agent-tool-registration
  */
@@ -135,22 +137,21 @@ describe("#398/#418 — a resumed session's first turn sees the whole tool surfa
 		const { agent, agentTools } = makeAgent();
 		await created!.handler({ agent });
 		expect(agentTools).toEqual(
-			expect.arrayContaining(["read", "write", "edit", "grep", "lsp", "apply_patch"]),
+			expect.arrayContaining(["read", "write", "edit", "grep", "apply_patch"]),
 		);
 	});
 
-	it("registers the cold tools on the agent layer, gated by the discovery flag (#421 ②)", async () => {
+	it("does NOT register the cold tools at agent creation — they register on demand (#459)", async () => {
 		const { rootCtx, calls } = makeRootCtx();
 		apply(rootCtx);
 		const created = calls.find((c) => c.event === "agent/created")!;
 		const { agent, agentTools } = makeAgent();
 		await created.handler({ agent });
-			// The registration happens (the mock records it); whether a tool is
-			// ACTIVE afterwards is cold-tool-gate.test's subject — there the mock
-			// tracks disposals, here only the layer placement matters.
-			for (const name of ["ast_grep", "ast_edit", "format", "lsp"]) {
-				expect(agentTools).toContain(name);
-			}
+		// A fresh agent pays nothing for these schemas; `hashline_tools` is the
+		// only door (cold-tool-gate.test covers what the call registers).
+		for (const name of ["ast_grep", "ast_edit", "format", "lsp"]) {
+			expect(agentTools).not.toContain(name);
+		}
 	});
 
 	it("registers the non-shadowing tools once, not once per agent", async () => {
@@ -181,7 +182,7 @@ describe("#398/#418 — a resumed session's first turn sees the whole tool surfa
 		runEffect();
 		await pending;
 		expect(settled).toBe(true);
-		expect(agentTools).toEqual(expect.arrayContaining(["read", "write", "edit", "grep", "lsp", "apply_patch"]));
+		expect(agentTools).toEqual(expect.arrayContaining(["read", "write", "edit", "grep", "apply_patch"]));
 	});
 
 	it("returns from the agent/created listener even when the agent scope is already gone", async () => {
@@ -192,13 +193,13 @@ describe("#398/#418 — a resumed session's first turn sees the whole tool surfa
 		await expect(Promise.resolve(result)).resolves.toBeUndefined();
 	});
 
-	it("registers lsp on the agent layer with NO built-in to shadow (#418)", async () => {
+	it("keeps lsp off the agent layer until the cold tools are unlocked (#459)", async () => {
 		const { rootCtx, calls, pluginTools } = makeRootCtx();
 		apply(rootCtx);
 		const created = calls.find((c) => c.event === "agent/created")!;
 		const { agent, agentTools } = makeAgent();
 		await created.handler({ agent });
-		expect(agentTools).toContain("lsp");
+		expect(agentTools).not.toContain("lsp");
 		expect(pluginTools).not.toContain("lsp");
 	});
 
@@ -212,7 +213,7 @@ describe("#398/#418 — a resumed session's first turn sees the whole tool surfa
 		expect(pluginTools).not.toContain("apply_patch");
 	});
 
-	it("keeps lsp and apply_patch off the plugin layer for every agent", async () => {
+	it("keeps apply_patch off the plugin layer for every agent", async () => {
 		const { rootCtx, calls, pluginTools } = makeRootCtx();
 		apply(rootCtx);
 		const created = calls.find((c) => c.event === "agent/created")!;
@@ -221,10 +222,8 @@ describe("#398/#418 — a resumed session's first turn sees the whole tool surfa
 		await created.handler({ agent: first.agent });
 		await created.handler({ agent: second.agent });
 		for (const { agentTools } of [first, second]) {
-			expect(agentTools).toContain("lsp");
 			expect(agentTools).toContain("apply_patch");
 		}
-		expect(pluginTools).not.toContain("lsp");
 		expect(pluginTools).not.toContain("apply_patch");
 	});
 
@@ -248,13 +247,9 @@ describe("#398/#418 — a resumed session's first turn sees the whole tool surfa
 			[
 				"anchors",
 				"tool:apply_patch",
-				"tool:ast_edit",
-				"tool:ast_grep",
 				"tool:delete",
 				"tool:edit",
-				"tool:format",
 				"tool:grep",
-				"tool:lsp",
 				"tool:read",
 				"tool:rename",
 				"tool:undo_last_edit",

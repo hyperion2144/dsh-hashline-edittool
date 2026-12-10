@@ -283,6 +283,7 @@ or an invocation fails — `grep` never fails because ripgrep did.
 
 | Tool | What it does |
 | --- | --- |
+| `hashline_tools` | Unlocks the four **cold tools** for this session — see [Cold tools](#cold-tools). Call it once when you need any of `ast_grep`, `ast_edit`, `lsp` or `format`; they are not in the tool list before that call, and calling one by name first fails with `UNKNOWN_TOOL`. |
 | `read` | Reads a text file's lines with the hash anchors the editing tools address — the one source of anchored content. File as served rows: `ANCHOR:FILELINE` header + `<anchor>:<line>` markers, or the bare `<anchor>` — that shape is the user's `line_numbers` setting (off by default), no longer a tool parameter, and a call still carrying it is `[E_BAD_SHAPE]`. `offset` takes a 1-based line **or an anchor** (inclusive start; a bare digit string is that number serialized as text and parses as one); `limit` takes a row count **or an anchor** (inclusive end) — with numbering off, the anchor is the only cursor you can see. Every text-mode window ends with one sentence: `[Lines X-Y of N. Omitted K lines. Use read {resume: "TOKEN"} to continue.]` when the body was truncated, otherwise `[Lines X-Y of N. Use offset="ANCHOR" to continue.]` (`offset=N` for a plain line cursor), and `[Lines X-Y of N. End of file.]` at the end of the file. Oversize lines (>200 KB) become a marker + `sed` hint — anchors need full lines. A file whose bytes are not valid UTF-8 still reads: decoded lossily (`U+FFFD`), rendered as unserved `[line N] content` rows, not editable — but showing is observing: a lossy read still tells the host the file was seen, so `write` may overwrite it (`edit` still refuses). |
 | `edit` | One or more range edits via `{ path?, edits: [{ op, … }, …] }` — the full contract is [above](#the-anchor-contract). Replaces the legacy `batch_edit`. A lossy file (not valid UTF-8) is refused (`[E_LOSSY_BYTES]`); a lossless one (NUL bytes in valid UTF-8) edits through byte-exactly. |
 | `write` | Fully shadowed: creates/overwrites a file and returns the write **plus a post-write echo**, whose shape is the user's `write.preview` (map #354). **diff** (default) renders an overwrite as the same unified diff `edit` uses — the next edit needs no separate read — while a create has no before side and stays read-style; **full** keeps the whole-file auto-read preview with fresh anchors; **confirmation** returns one line (`Wrote <path> (create\|update).`) and serves nothing, so read before editing what it wrote. |
@@ -296,6 +297,18 @@ or an invocation fails — `grep` never fails because ripgrep did.
 | `rename` | Renames or moves regular files and migrates their hashline state: `renames` (1–32 `{from, to}` pairs, exact duplicates collapse) run in request order, so chains work; each moved path's `anchor_meta` / `anchor_lines` / `served` (every session) / `undo` (every depth) rows move to the new path in one transaction, so anchors served before the rename stay usable without a re-read. Symlinks, directories and special files are refused; an existing destination is `[E_EXISTS]` unless it is the same inode under another spelling; non-local backends fail closed. The old path gets an absent observation, the new path a present one; no write intent. Partial failures are per pair; a store migration failure is a warning. |
 | `apply_patch` | Applies **one change set** in one call — add, update, delete and move across several files — through `patch: string`. The patch is a sequence of file sections (`file` / `new` / `move` / `remove`) whose hunks (`replace` / `insert` / `delete`) are addressed by anchors from this session's read/grep/diff rows; the patch never repeats file content. The whole patch is checked first (syntax, shape, paths, anchors): a rejected patch lists every problem at once and changes nothing. Once applying starts, operations run in order and stop at the first failure — nothing is rolled back, so re-read the affected files before retrying. Every section reuses the single-function tool's own method — a `new` goes through `write`'s create path, a `remove` through `delete`'s, a `move` through `rename`'s — and a completed add/update/move returns fresh anchors for the changed lines (a created file returns anchors for its own rows, so it can be edited right away). |
 
+### Cold tools
+
+`ast_grep`, `ast_edit`, `lsp` and `format` are **cold**: nothing about them is
+registered until `hashline_tools` is called — not the tool schema, not the prompt
+section that documents it. A session that never does AST/format/LSP work pays none
+of it (988 of the 3,573 measured schema tokens).
+
+The unlock belongs to the agent that called it. It is idempotent, invisible to any
+other agent in the same process, and lives in memory only: it does not survive a
+restart, so a new session starts cold again and calls `hashline_tools` once more.
+That is deliberate — a persisted unlock is what once let every fresh session start
+unlocked (#459, [ADR-0047](docs/adr/0047-cold-tools-register-on-demand.md)).
 ### `apply_patch` — one change set in one call
 
 `apply_patch` applies one change set in one call: **add**, **update**, **delete** and **move**

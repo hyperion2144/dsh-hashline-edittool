@@ -1622,3 +1622,54 @@ not part of any protocol; it only names a directory.
 - `test/core/paths.test.ts`（改摘要断言）、`test/core/store-key-migration.test.ts`（新）、`test/core/issue-456-store-open.test.ts`（新）
 - `docs/adr/0046-store-key-hash-and-migration.md`（新建）、`README.md` / `README.zh.md`（Store 段 + 码表）、`AGENTS.md`（l0_domains）、`CHANGELOG.md`
 - `docs/CHANGELOG-MEMORY.md`（本条）
+
+---
+
+## 2026-12-10 — ADR-0047: the cold tools register on demand, per agent
+
+**Type:** decision + bug fix
+**Confidence:** High
+**Evidence:** `docs/adr/0047-cold-tools-register-on-demand.md`,
+`src/tools/tool-discover.ts`, `src/tools/cold-tools.ts`, `src/index.ts`,
+`test/core/cold-tool-gate.test.ts`, `test/core/agent-tool-registration.test.ts`,
+`benchmark/schema-tokens.mjs` (ALL 3573 / FRESH 2585), `npm run typecheck`
+(exit 0), `npx vitest run` (2125 passed, 2 skipped).
+
+### Why
+
+The #421 ② gate rested on two mechanisms and both had stopped holding. The
+host's `register(definition, { when })` admission option was removed when
+scoped tool registries landed — today `register(tool)` takes one parameter and
+silently ignores a second, so all four cold tools were registered
+unconditionally; the plugin's pinned SDK still declared the option, so
+`typecheck` saw nothing. Independently, the persisted discovery state answered
+"unlocked" whenever the file existed but held no entry for the asking session,
+so one session's unlock unlocked every later session on the machine.
+
+### What was decided
+
+- Nothing cold registers at agent creation. The resident `hashline_tools`
+  entry reads `exec.agent` and registers each cold tool, plus its prompt
+  section, through that agent's `ctx.tools.register(...)`; the step
+  re-assembly makes them visible from the next step.
+- The unlock lives in the installation closure: idempotent, per agent, and in
+  memory only. A restart starts cold again, which reverses ADR-0037's
+  persistence decision on purpose — a persisted unlock is what let every fresh
+  session start unlocked.
+- The discovery module and its `discovered-tools.json` are removed, not kept as
+  a fallback. A stale file on disk is inert, and a test pins that.
+- `ToolDefinition.guidance` would bundle tool and section in one registration,
+  but the pinned SDK does not declare it; D3 registers the two explicitly
+  rather than taking a dependency bump inside a bug fix.
+
+### Path / Affected typed relationships
+
+- `src/tools/cold-tools.ts`（新建：`COLD_TOOLS` / `ColdTool` / `coldSectionName`）
+- `src/tools/tool-discover.ts`（`onUnlock` 接收 `exec`，description 不再承诺跨重启）
+- `src/index.ts`（去掉 `{ when }` 注册，解锁在 `agent/created` 闭包里完成，段落随工具）
+- `src/domain/session/discovered-tools.ts`（删除）
+- `test/core/cold-tool-gate.test.ts`（重写，6 例）、`test/core/agent-tool-registration.test.ts`（冷工具改为「创建时不在」）
+- `benchmark/schema-tokens.mjs` + `schema-tokens.baseline.json`（新增 FRESH/resident 计数，gate 仍守 ALL）
+- `docs/adr/0047-cold-tools-register-on-demand.md`（新建）、`docs/adr/0037-cold-tool-discovery-gate.md`（标 Superseded）
+- `AGENTS.md`（l0_domains）、`CHANGELOG.md`
+- `docs/CHANGELOG-MEMORY.md`（本条）

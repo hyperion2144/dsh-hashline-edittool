@@ -1,8 +1,18 @@
 # ADR-0037 — cold tools register once and are gated by a persisted discovery flag
 
-> **Status**: Accepted (2026-11-06; issue [#421](https://github.com/hyperion2144/dsh-hashline-edittool/issues/421)).
-> Amends [ADR-0032](0032-tool-registration-layers.md) (as corrected by #418) and
-> revisits one consequence of the #398 contract.
+> **Status**: Superseded by [ADR-0047](0047-cold-tools-register-on-demand.md)
+> (2026-12-10; issue [#459](https://github.com/hyperion2144/dsh-hashline-edittool/issues/459)).
+> Accepted 2026-11-06 for issue
+> [#421](https://github.com/hyperion2144/dsh-hashline-edittool/issues/421); kept
+> as the historical record. Two of its mechanisms stopped holding: the host's
+> `register(definition, { when })` admission option was removed when scoped tool
+> registries landed, and the persisted gate answered "unlocked" for sessions
+> that had never unlocked.
+>
+> The parts that still stand and moved forward: the resident `hashline_tools`
+> entry as the only door, its description as the only in-schema hint, and the
+> refusal to derive admission from a probe (Decision 2's reasoning is why the
+> replacement registers on demand instead of re-introducing a probe).
 
 ## Problem Statement
 
