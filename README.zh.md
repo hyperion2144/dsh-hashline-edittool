@@ -223,6 +223,7 @@ Diff rows: <+|-><anchor>:<content> — a unified diff: `@@ -old,count +new,count
 
 | 工具 | 功能 |
 | --- | --- |
+| `hashline_tools` | 为本次会话解锁四个**冷工具**——见[Cold tools](#cold-tools)。需要 `ast_grep`、`ast_edit`、`lsp` 或 `format` 时调用一次；调用之前它们不在工具列表里，直接按名字调用会失败并返回 `UNKNOWN_TOOL`。 |
 | `read` | 读文本文件并取得带哈希锚点的行——锚点内容唯一来源。文件即 served 行：`ANCHOR:FILELINE` 头 + `<anchor>:<line>` 标记，或裸 `<anchor>` —— 形态由用户的 `line_numbers` 设置决定（默认关），不再是工具参数，仍带该参数即 `[E_BAD_SHAPE]`。`offset` 收 1 起的行号**或锚点**（含该行；纯数字字符串即该行号的文本形态，按行号解析，limit 的行数同理）；`limit` 收行数**或锚点**（含该行）—— 关掉行号后，锚点是你唯一能看到的游标。text 模式的每个窗口都以一句话收尾：正文被截断时是 `[Lines X-Y of N. Omitted K lines. Use read {resume: "TOKEN"} to continue.]`，否则 `[Lines X-Y of N. Use offset="ANCHOR" to continue.]`（纯行号游标则是 `offset=N`），读到底则 `[Lines X-Y of N. End of file.]`。超长行（>200KB）变成标记 + `sed` 提示 —— 锚点需要完整行。字节不是合法 UTF-8 的文件照样可读：有损解码（`U+FFFD`），渲染为不 served 的 `[line N] content` 行，不可编辑 —— 但展示即观测：有损读同样告知宿主已读过该文件，`write` 仍可整体覆盖（`edit` 拒绝）。 |
 | `edit` | 通过 `{ path?, edits: [{ op, … }, …] }` 应用一或多条范围编辑 —— 完整契约见[上节](#锚点契约)。取代旧的 `batch_edit`。有损文件（非合法 UTF-8）被拒绝（`[E_LOSSY_BYTES]`）；无损文件（含 NUL 的合法 UTF-8）照常编辑、写回字节一致。 |
 | `write` | 完全影子化：创建/覆盖文件，返回写入结果**外加写后回显**，形态由用户的 `write.preview` 决定（#354）。**diff**（默认）把覆盖渲染成与 `edit` 同一套统一 diff——下一次编辑无需单独 read——而新建没有 before 侧，仍走回读式全文；**full** 保留带新鲜锚点的整文件自动回读；**confirmation** 只回一行（`Wrote <path> (create\|update).`）且不 serve 任何东西，要改先 read。 |
@@ -236,6 +237,15 @@ Diff rows: <+|-><anchor>:<content> — a unified diff: `@@ -old,count +new,count
 | `rename` | 重命名/移动普通文件并迁移其 hashline 状态：`renames`（1–32 个 `{from, to}` 对，完全重复项合并）按请求顺序逐对执行，链式改名成立；每个被移动路径的 `anchor_meta` / `anchor_lines` / `served`（所有会话）/ `undo`（所有深度）在一个事务里搬到新路径，改名之前服务过的锚点无需重读即可继续使用。符号链接、目录与特殊文件拒绝；目标已存在时除非是同一 inode 的另一种拼写否则 `[E_EXISTS]`；非本地后端 fail-closed。旧路径记 absent、新路径记 present；不发 write intent。多对逐对部分失败；store 迁移失败只 warning。 |
 | `apply_patch` | 一次调用应用**一个变更集**：跨多个文件的新增、修改、删除与移动，唯一参数是 `patch: string`。补丁是一串文件段（`file` / `new` / `move` / `remove`），段内的 hunk（`replace` / `insert` / `delete`）由本会话 read/grep/diff 行里的锚点寻址 —— 补丁从不重抄文件内容。整包先校验（语法、形状、路径、锚点）：被拒的补丁一次列出所有问题，且不写任何东西。开始落盘后，操作按序执行、遇错即停 —— 不回滚，因此重试前先重读受影响的文件。每一段都复用对应单功能工具自己的方法 —— `new` 走 `write` 的创建路径、`remove` 走 `delete`、`move` 走 `rename` —— 完成的 add/update/move 会返回改动行的新鲜锚点（新建文件也会返回它自己各行的锚点，可直接接着改）。 |
 
+### Cold tools
+
+`ast_grep`、`ast_edit`、`lsp`、`format` 是**冷工具**：在 `hashline_tools` 被调用之前，
+它们什么都不注册——工具 schema 不注册，介绍它们的提示词段落也不注册。整场会话不碰
+AST/格式化/LSP 的，就一分都不用付（实测 schema 3573 tokens 里的 988）。
+
+解锁属于调用它的那个 agent：幂等、同进程内其它 agent 看不见、只存在内存里。它不跨重启
+保留——新会话重新变冷，再调用一次 `hashline_tools` 即可。这是有意的取舍：持久化的解锁
+正是当初让每个新会话一上来就全解锁的原因（#459，[ADR-0047](docs/adr/0047-cold-tools-register-on-demand.md)）。
 ### `apply_patch` —— 一次调用一个变更集
 
 `apply_patch` 一次调用应用**一个变更集**：跨多个文件的**新增**、**修改**、**删除**与**移动**。它是

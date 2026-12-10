@@ -55,19 +55,25 @@ const stubIo = new Proxy(
 );
 const stubSandbox = { escalationModes: [], schemaFields: () => ({}) };
 
+// [module, factory, constructor args, cold?] — a COLD tool is one the agent
+// does not start with (#421 ②): `hashline_tools` registers it on demand, so it
+// is absent from a fresh session's wire surface entirely (#459). The census
+// still counts every definition (the gate protects that ceiling) and reports
+// the fresh-session surface separately, so the saving is a measured number
+// rather than a claim.
 const TOOLS = [
-	["tool-read.js", "buildReadTool", [stubIo]],
-	["tool-edit.js", "buildEditTool", [stubIo, stubSandbox]],
-	["tool-write-shadow.js", "buildWriteShadowTool", [stubIo, stubSandbox]],
-	["tool-grep.js", "buildGrepTool", [stubIo]],
-	["tool-delete.js", "buildDeleteTool", [stubIo, stubSandbox]],
-	["tool-rename.js", "buildRenameTool", [stubIo, stubSandbox]],
-	["tool-undo.js", "buildUndoTool", [stubIo, stubSandbox]],
-	["tool-ast-grep.js", "buildAstGrepTool", [stubIo]],
-	["tool-ast-edit.js", "buildAstEditTool", [stubIo, stubSandbox]],
-	["tool-lsp.js", "buildLspTool", [stubIo]],
-	["tool-format.js", "buildFormatTool", [stubIo, stubSandbox]],
-	["tool-apply-patch.js", "buildApplyPatchTool", [stubIo, stubSandbox]],
+	["tool-read.js", "buildReadTool", [stubIo], false],
+	["tool-edit.js", "buildEditTool", [stubIo, stubSandbox], false],
+	["tool-write-shadow.js", "buildWriteShadowTool", [stubIo, stubSandbox], false],
+	["tool-grep.js", "buildGrepTool", [stubIo], false],
+	["tool-delete.js", "buildDeleteTool", [stubIo, stubSandbox], false],
+	["tool-rename.js", "buildRenameTool", [stubIo, stubSandbox], false],
+	["tool-undo.js", "buildUndoTool", [stubIo, stubSandbox], false],
+	["tool-ast-grep.js", "buildAstGrepTool", [stubIo], true],
+	["tool-ast-edit.js", "buildAstEditTool", [stubIo, stubSandbox], true],
+	["tool-lsp.js", "buildLspTool", [stubIo], true],
+	["tool-format.js", "buildFormatTool", [stubIo, stubSandbox], true],
+	["tool-apply-patch.js", "buildApplyPatchTool", [stubIo, stubSandbox], false],
 ];
 
 // ---------------------------------------------------------------------------
@@ -89,7 +95,7 @@ const TOKENIZER_NAME = tokenizer ? "js-tiktoken cl100k_base" : "chars/4 heuristi
 // Census — wire schema per tool: { name, description, parameters }.
 // ---------------------------------------------------------------------------
 const rows = [];
-for (const [file, factory, args] of TOOLS) {
+for (const [file, factory, args, cold] of TOOLS) {
 	// Windows: an absolute path is not a valid ESM specifier — it must be a
 	// file:// URL (ERR_UNSUPPORTED_ESM_URL_SCHEME; found on the Windows
 	// verification pass of #421).
@@ -115,13 +121,24 @@ for (const [file, factory, args] of TOOLS) {
 	// on the definition (output, execute, presentCall, timeoutMs, ...) is never
 	// sent to the model and MUST NOT be counted.
 	const wire = JSON.stringify({ name: def.name, description: def.description ?? "", parameters: def.parameters ?? {} });
-	rows.push({ name: def.name, file, tokens: tokens(wire), bytes: Buffer.byteLength(wire, "utf8") });
+	rows.push({
+		name: def.name,
+		file,
+		cold: cold === true,
+		tokens: tokens(wire),
+		bytes: Buffer.byteLength(wire, "utf8"),
+	});
 }
 
 // ---------------------------------------------------------------------------
 // Budget gate.
 // ---------------------------------------------------------------------------
 const total = rows.reduce((s, r) => s + r.tokens, 0);
+// What a FRESH session actually sends: the cold four arrive only after the
+// model calls `hashline_tools` (#459).
+const residentRows = rows.filter((r) => !r.cold);
+const resident = residentRows.reduce((s, r) => s + r.tokens, 0);
+const residentBytes = residentRows.reduce((s, r) => s + r.bytes, 0);
 // Fixed from the first census (see benchmark/README.md); ~20% headroom over
 // the measured surface so normal copy-edits do not trip the gate. PENDING
 // MAINTAINER CONFIRMATION — tighten or loosen after the first real run.
@@ -144,14 +161,18 @@ const cell = (v, w) => String(v).padStart(w);
 const out = [];
 out.push("dsh-hashline-edittool — resident schema-token census (#421 ①)");
 out.push(`tokenizer: ${TOKENIZER_NAME}`);
-out.push(`surface   : ${rows.length} tools (default registration)`);
+out.push(`surface   : ${rows.length} tools defined, ${residentRows.length} on a fresh session`);
 out.push("");
 out.push(`${"tool".padEnd(widths[0])} | ${cell("tokens", widths[1])} | ${cell("bytes", widths[2])} |`);
 out.push(sep);
 for (const r of rows) out.push(`${r.name.padEnd(widths[0])} | ${cell(r.tokens, widths[1])} | ${cell(r.bytes, widths[2])} |`);
 out.push(sep);
-out.push(`${"TOTAL".padEnd(widths[0])} | ${cell(total, widths[1])} | ${cell(rows.reduce((s, r) => s + r.bytes, 0), widths[2])} |`);
+out.push(`${"ALL".padEnd(widths[0])} | ${cell(total, widths[1])} | ${cell(rows.reduce((s, r) => s + r.bytes, 0), widths[2])} |`);
+out.push(`${"FRESH".padEnd(widths[0])} | ${cell(resident, widths[1])} | ${cell(residentBytes, widths[2])} |`);
 out.push("");
+out.push("ALL   = every definition the plugin can register (the gate below).");
+out.push("FRESH = what a session sends before `hashline_tools`: the cold four");
+out.push("        (ast_grep, ast_edit, format, lsp) register on demand (#459).");
 if (Number.isFinite(BUDGET)) {
 	out.push(`budget    : ${BUDGET} tokens (gate)`);
 	out.push(total <= BUDGET ? `OK — ${total} <= ${BUDGET}.` : `FAIL — ${total} > ${BUDGET}. Shrink the tool descriptions or re-confirm the budget with the maintainer.`);
@@ -167,6 +188,8 @@ if (process.env.SCHEMA_RECORD_BASELINE === "1") {
 		budget: Number(process.env.SCHEMA_TOKEN_BUDGET ?? 0) || Math.ceil(total * 1.2),
 		census: total,
 		perTool: Object.fromEntries(rows.map((r) => [r.name, r.tokens])),
+		resident,
+		residentPerTool: Object.fromEntries(residentRows.map((r) => [r.name, r.tokens])),
 		tokenizer: TOKENIZER_NAME,
 		recordedAt: new Date().toISOString(),
 	};

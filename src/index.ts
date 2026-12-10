@@ -63,16 +63,12 @@ import { registerFormatTool } from "./tools/tool-format.js";
 import { registerDeleteTool } from "./tools/tool-delete.js";
 import { registerRenameTool } from "./tools/tool-rename.js";
 import { buildDiscoverTool } from "./tools/tool-discover.js";
-import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
+import type { ToolDefinition, ToolExecution } from "@deepseek-ai/dsh-tools";
 import { buildAstGrepTool } from "./tools/tool-ast-grep.js";
 import { buildAstEditTool } from "./tools/tool-ast-edit.js";
 import { buildFormatTool } from "./tools/tool-format.js";
 import { buildLspTool } from "./tools/tool-lsp.js";
-import {
-	isColdToolsDiscovered,
-	unlockColdTools,
-	COLD_TOOLS,
-} from "./domain/session/discovered-tools.js";
+import { COLD_TOOLS, coldSectionName, type ColdTool } from "./tools/cold-tools.js";
 import { onEditSurfaceRebuild } from "./domain/edit/edit-rebuild.js";
 import { LspManager, getLspManager, setLspManager } from "./lsp/manager.js";
 import { subprocessTransport } from "./lsp/transport.js";
@@ -285,38 +281,52 @@ async function installAgentScopedTools(rootCtx: Context, agent: Agent): Promise<
 	// #53: the write tool is fully shadowed — it owns the auto-read preview
 	// (formerly a post-execute hook) AND the write card's structured rows.
 	disposers.push(registerWriteShadow(rootCtx, agent.ctx, io, sandbox));
-	// #421 ②: the four cold tools (ast_grep / ast_edit / format / lsp) register
-	// ONCE per agent, admission-gated by a host-level `when` predicate that the
-	// step resolver evaluates EVERY step (the dsh-ops pattern, register(def,
-	// { when })): undiscovered → the tool stays out of that step's wire schema;
-	// unlocked through the resident `hashline_tools` entry → admitted from the
-	// next step, and the unlock persists across restarts. `when` NEVER throws:
-	// a throwing condition fails the whole step's preparation, so every state-
-	// read failure fails open (#418's lesson — a token saving must never
-	// produce a missing tool). Admission is per session, so the cold tools
-	// live on the agent layer, not the plugin layer.
-	const sessionKey = agent.id;
-	const coldWhen = (): boolean => {
-		try {
-			return isColdToolsDiscovered(sessionKey);
-		} catch {
-			return true;
-		}
+	// #459 / ADR-0047: the four cold tools (ast_grep / ast_edit / format / lsp)
+	// are NOT registered at agent creation. The resident `hashline_tools` entry
+	// registers them — each tool AND its prompt section — into the CALLING
+	// agent's own scope, which is the only admission path this host still
+	// offers: `register` takes no condition option any more, and scoped
+	// registries resolve per agent scope. The host re-assembles the tool
+	// surface every step, so the step after the call sees them.
+	//
+	// The unlock lives in THIS closure, so it lasts exactly as long as the
+	// agent it was installed for. That is deliberate: a persisted unlock is
+	// what let every fresh session start unlocked (#459), and the gate exists
+	// so a NEW session does not pay for these schemas at all.
+	const coldDisposers: Array<() => void> = [];
+	let coldUnlocked = false;
+	const coldSections = resolveAgentSections();
+	const coldBuilders: Record<ColdTool, () => ToolDefinition> = {
+		ast_grep: () => buildAstGrepTool(io),
+		ast_edit: () => buildAstEditTool(io, sandbox),
+		format: () => buildFormatTool(io, sandbox),
+		lsp: () => buildLspTool(io),
 	};
-	const unlockColdToolsForSession = (): readonly string[] => {
-		unlockColdTools(sessionKey);
+	const unlockColdToolsFor = (exec: ToolExecution): readonly string[] => {
+		const target = exec.agent;
+		if (target === undefined) return [];
+		if (coldUnlocked) return [...COLD_TOOLS];
+		const prompt = resolveAgentSystemPrompt(rootCtx, target);
+		// Collected locally and merged only on success: a register that throws
+		// halfway must leave neither a half-installed surface nor an "unlocked"
+		// flag, or the retry would double-register whatever landed first.
+		const added: Array<() => void> = [];
+		try {
+			for (const tool of COLD_TOOLS) {
+				added.push(target.ctx.tools.register(coldBuilders[tool]()));
+				const sectionName = coldSectionName(tool);
+				const section = coldSections.find((entry) => entry.name === sectionName);
+				if (section !== undefined) added.push(prompt.section(section));
+			}
+		} catch (error) {
+			for (const dispose of added.reverse()) dispose();
+			throw error;
+		}
+		coldDisposers.push(...added);
+		coldUnlocked = true;
 		return [...COLD_TOOLS];
 	};
-	const registerGated = (definition: ToolDefinition): void => {
-		agent.ctx.tools.register(definition, { when: coldWhen });
-	};
-	registerGated(buildAstGrepTool(io));
-	registerGated(buildAstEditTool(io, sandbox));
-	registerGated(buildFormatTool(io, sandbox));
-	registerGated(buildLspTool(io));
-	agent.ctx.tools.register(
-		buildDiscoverTool({ onUnlock: unlockColdToolsForSession }),
-	);
+	agent.ctx.tools.register(buildDiscoverTool({ onUnlock: unlockColdToolsFor }));
 
 	const offRebuild = onEditSurfaceRebuild(() => {
 		// Serialize rebuilds; a failure must not unwind the agent install.
@@ -350,6 +360,10 @@ async function installAgentScopedTools(rootCtx: Context, agent: Agent): Promise<
 			continue;
 		}
 		if (section.name === "tool:apply_patch") continue; // installed with its switch
+		// The cold tools' sections follow their TOOLS (#459): registering them
+		// here would put four tool manuals in front of a session that has none
+		// of the tools, which is the token cost the gate exists to avoid.
+		if (COLD_TOOLS.some((tool) => coldSectionName(tool) === section.name)) continue;
 		disposers.push(systemPrompt.section(section));
 	}
 	// The patch section follows `apply_patch.enabled`, so it is installed by the
@@ -361,6 +375,10 @@ async function installAgentScopedTools(rootCtx: Context, agent: Agent): Promise<
 		applyPatchSectionDispose?.();
 		editDispose?.();
 		editSectionDispose?.();
+		// Unlock disposers come before the loop: they are what the loop's
+		// registrations would otherwise double-dispose if a cold tool's section
+		// were ever also in `disposers`.
+		for (const dispose of coldDisposers.splice(0)) dispose();
 		for (const dispose of disposers) dispose();
 	};
 }

@@ -1,20 +1,31 @@
 {
 	"budget": 6166,
-	"census": 5138,
+	"census": 3573,
 	"perTool": {
-		"read": 361,
-		"edit": 1414,
+		"read": 262,
+		"edit": 1309,
 		"write": 73,
-		"grep": 360,
-		"delete": 194,
-		"rename": 285,
+		"grep": 326,
+		"delete": 121,
+		"rename": 187,
 		"undo_last_edit": 75,
-		"ast_grep": 392,
-		"ast_edit": 327,
-		"lsp": 743,
-		"format": 385,
-		"apply_patch": 529
+		"ast_grep": 187,
+		"ast_edit": 181,
+		"lsp": 409,
+		"format": 211,
+		"apply_patch": 232
+	},
+	"resident": 2585,
+	"residentPerTool": {
+		"read": 262,
+		"edit": 1309,
+		"write": 73,
+		"grep": 326,
+		"delete": 121,
+		"rename": 187,
+		"undo_last_edit": 75,
+		"apply_patch": 232
 	},
 	"tokenizer": "js-tiktoken cl100k_base",
-	"recordedAt": "2026-11-06T13:37:05.935Z"
+	"recordedAt": "2026-12-10T07:57:38.107Z"
 }
