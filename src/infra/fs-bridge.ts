@@ -17,7 +17,7 @@
 
 import { lstat, readFile, rename, stat, unlink } from "node:fs/promises";
 import type { Context } from "@deepseek-ai/cordis";
-import { FsError, type FileSystem } from "@deepseek-ai/dsh-fs";
+import { FsError, type FileSystem, type FsTarget, type FsWriteIntent, type FsWriteOutcome } from "@deepseek-ai/dsh-fs";
 import type { ToolExecution } from "@deepseek-ai/dsh-tools";
 import { writableRoots, type SandboxExecutionPolicy } from "@deepseek-ai/dsh-sandbox";
 import { writeAtomic } from "./fs-write.js";
@@ -89,8 +89,10 @@ export interface FileIO {
 	 */
 	readTextTolerant(absolutePath: string, signal?: AbortSignal): Promise<TolerantRead>;
 	/**
-	 * Atomically write whole text, preserving mode when the file exists. On the
-	 * dsh backend this dispatches `fs/write-intent` (policy guard), stamps the
+	 * Atomically write whole text, preserving mode when the file exists (new
+	 * files request mode 0o644; dsh 0.4.x carries the guard in
+	 * `FsWriteOptions.expected`). On the dsh backend this dispatches
+	 * `fs/write-intent` (policy guard), stamps the
 	 * sandbox policy (session workspace root + mode) onto the write, and emits
 	 * `fs/observed` with the new version on success, so later built-in tools
 	 * see a fresh observation.
@@ -242,8 +244,37 @@ export function mapFsError(error: unknown, displayPath: string): never {
 }
 
 /**
+ * New-file mode for text writes. DSH 0.4.1-alpha.1 requires an explicit
+ * `FsWriteOptions.createMode`; its migration guide names 0o644 for shared
+ * workspace text files (the same mode the old text-write request used).
+ */
+const NEW_TEXT_FILE_MODE = 0o644;
+
+/**
+ * DSH 0.4.1-alpha.1 `FileSystem.writeText` shape: the third argument is the
+ * required `FsWriteOptions` object (`createMode` + optional `expected` guard),
+ * not the bare `FsWriteIntent` the pinned 0.2.0-rc.2 type line still declares.
+ * This local type bridges that drift until the SDK devDependency line moves.
+ */
+interface FsWriteOptions {
+	readonly createMode: number;
+	readonly expected?: FsWriteIntent;
+}
+
+type WriteTextWithOptions = (
+	this: FileSystem,
+	target: FsTarget,
+	content: string,
+	options: FsWriteOptions,
+	signal?: AbortSignal,
+	sandboxPolicy?: SandboxExecutionPolicy,
+) => Promise<FsWriteOutcome>;
+
+/**
  * One guarded write attempt: resolve → `fs/write-intent` → `fs.writeText` →
- * `fs/observed`. Errors propagate to the caller (mapFsError / retry logic).
+ * `fs/observed`. The guard travels inside `FsWriteOptions.expected`; an
+ * unconditional write omits `expected`. Errors propagate to the caller
+ * (mapFsError / retry logic).
  */
 async function writeWithIntent(
 	fs: FileSystem,
@@ -270,10 +301,15 @@ async function writeWithIntent(
 	// confined backend checks: without it the backend falls back to
 	// the deployment default root and denies writes inside the
 	// session workspace under workspace-write.
-	const outcome = await fs.writeText(
+	const options: FsWriteOptions =
+		intent === undefined
+			? { createMode: NEW_TEXT_FILE_MODE }
+			: { createMode: NEW_TEXT_FILE_MODE, expected: intent };
+	const outcome = await (fs.writeText as unknown as WriteTextWithOptions).call(
+		fs,
 		target,
 		content,
-		intent,
+		options,
 		signal,
 		sandboxPolicy,
 	);
