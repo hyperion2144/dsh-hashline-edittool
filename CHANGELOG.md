@@ -7,6 +7,7 @@ All notable changes to the `dsh-hashline-edittool` plugin will be documented in 
 ### Fixed
 
 - 冷工具改为调用 `hashline_tools` 后按需注册，新会话不再预载它们的工具定义与提示词段落（#459，ADR-0047）。
+- DSH 0.4.1-alpha.1 下写文件报 `FS_INVALID_ARGUMENT`：`writeText` 调用改用 `FsWriteOptions` 契约，新建文件传 `createMode: 0o644`，写守卫放入 `options.expected`（#461）。
 
 ## [0.11.7] - 2026-12-07
 

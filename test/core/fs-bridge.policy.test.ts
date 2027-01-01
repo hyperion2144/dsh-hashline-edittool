@@ -63,7 +63,7 @@ function makeCtx() {
 const exec = { agent: { session: { id: "sess-1" } } } as never;
 
 describe("ctxFsIO writeText", () => {
-	it("dispatches fs/write-intent with (target, exec, default) and passes the returned intent to writeText", async () => {
+	it("dispatches fs/write-intent with (target, exec, default) and passes the returned intent inside FsWriteOptions.expected", async () => {
 		const { fs } = makeFs();
 		const { ctx, events } = makeCtx();
 		const io: FileIO = ctxFsIO(fs as never, ctx);
@@ -86,7 +86,10 @@ describe("ctxFsIO writeText", () => {
 		expect(fs.writeText).toHaveBeenCalledWith(
 			expect.objectContaining({ targetKey: "tk-1" }),
 			"content",
-			{ kind: "replaceIfVersion", version: "v1" },
+			{
+				createMode: 0o644,
+				expected: { kind: "replaceIfVersion", version: "v1" },
+			},
 			undefined,
 			undefined,
 		);
@@ -113,7 +116,7 @@ describe("ctxFsIO writeText", () => {
 		expect(actor).toBe(exec);
 	});
 
-	it("uses the bare default (unconditional write) when no policy listener produces an intent", async () => {
+	it("uses createMode 0o644 without expected when no policy listener produces an intent", async () => {
 		const { fs } = makeFs();
 		const { ctx } = makeCtx();
 		(ctx.waterfall as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
@@ -124,7 +127,7 @@ describe("ctxFsIO writeText", () => {
 		expect(fs.writeText).toHaveBeenCalledWith(
 			expect.objectContaining({ targetKey: "tk-1" }),
 			"content",
-			undefined,
+			{ createMode: 0o644 },
 			undefined,
 			undefined,
 		);
